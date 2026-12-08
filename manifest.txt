@@ -1,0 +1,4 @@
+# manifest.txt
+chunk_size=4096
+chunk_count=26
+file_size=104857
