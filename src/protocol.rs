@@ -1,4 +1,3 @@
-use crate::protocol::Response::Success;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ProtocolError {
@@ -76,6 +75,10 @@ pub fn decode_response(bytes:&[u8])->Result<Response,ProtocolError>{
         let data = bytes[5..5 + len as usize].to_vec();
         return Ok(Response::Success(data));
        },
+       1=>{
+        return Ok(Response::Err((1)));
+       },
+       2=> return Ok(Response::Err(2)),
        _=>{
         return Err(ProtocolError::InvalidStatus);
        }
