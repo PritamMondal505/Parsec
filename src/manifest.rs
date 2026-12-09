@@ -52,18 +52,9 @@ impl Manifest {
             }
         }
 
-        let size = match required(size, "chunk_size") {
-            Ok(n) => n,
-            Err(e) => return Err(e),
-        };
-        let count = match required(count, "chunk_count") {
-            Ok(n) => n,
-            Err(e) => return Err(e),
-        };
-        let file_size = match required(file, "file_size") {
-            Ok(n) => n,
-            Err(e) => return Err(e),
-        };
+        let size = required(size, "chunk_size")?;
+        let count = required(count, "chunk_count")?;
+        let file_size = required(file, "file_size")?;
 
         if size > MAX_CHUNK_SIZE || count > u64::from(u32::MAX) {
             return Err(ManifestError::Inconsistent);
