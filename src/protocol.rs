@@ -24,7 +24,7 @@ pub fn decode_request(bytes:&[u8],chunk_count:u32)->Result<u32,ProtocolError>{
     Err(_) => return Err(ProtocolError::InvalidLength),
 };
     let index:u32=u32::from_be_bytes(arr);
-    if(index>=chunk_count)
+    if index>=chunk_count
     {
         return Err(ProtocolError::InvalidIndex);
     }
@@ -76,7 +76,7 @@ pub fn decode_response(bytes:&[u8])->Result<Response,ProtocolError>{
         return Ok(Response::Success(data));
        },
        1=>{
-        return Ok(Response::Err((1)));
+        return Ok(Response::Err(1));
        },
        2=> return Ok(Response::Err(2)),
        _=>{
