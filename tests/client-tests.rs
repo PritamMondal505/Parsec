@@ -1,7 +1,6 @@
-
-use parsec::client::{fetch_chunk, ClientError};
+use parsec::client::{ClientError, fetch_chunk};
 use parsec::manifest::Manifest;
-use parsec::protocol::{decode_request, encode_response, Response};
+use parsec::protocol::{Response, decode_request, encode_response};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::thread;
@@ -64,10 +63,7 @@ fn test_fetch_chunk_truncated_response() {
 
     let result = fetch_chunk(&address.to_string(), 1, &manifest);
 
-    assert!(matches!(
-        result,
-        Err(ClientError::PayloadReadFailed(_))
-    ));
+    assert!(matches!(result, Err(ClientError::PayloadReadFailed(_))));
 
     server_thread.join().unwrap();
 }
@@ -88,10 +84,7 @@ fn test_fetch_chunk_peer_closes_early() {
 
     let result = fetch_chunk(&address.to_string(), 1, &manifest);
 
-    assert!(matches!(
-        result,
-        Err(ClientError::HeaderReadFailed(_))
-    ));
+    assert!(matches!(result, Err(ClientError::HeaderReadFailed(_))));
 
     server_thread.join().unwrap();
 }

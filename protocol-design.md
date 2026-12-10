@@ -27,3 +27,8 @@ The client validates the response status and declared payload length against the
 ## Message Completion
 
 TCP is a byte stream and does not preserve message boundaries. The receiver reads the fixed-size response header first, then reads exactly the number of payload bytes specified by the length field. If the connection closes before the full header or payload is received, the response is treated as truncated.
+
+## Payload & Peer Selection
+
+- **Opaque bytes**: Chunk payloads are transferred as raw bytes (`&[u8]`), so any binary or text file is supported without encoding assumptions.
+- **Sequential round-robin**: The joining client fetches chunks `0..chunk_count` sequentially in order, rotating through the configured peer list (`peers[i % peers.len()]`).

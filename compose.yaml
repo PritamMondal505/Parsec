@@ -1,0 +1,49 @@
+services:
+  peer1:
+    build: .
+    command: ["peer", "8001", "/data/original.txt", "/data/manifest.txt"]
+    volumes:
+      - ./original.txt:/data/original.txt:ro
+      - ./manifest.txt:/data/manifest.txt:ro
+
+  peer2:
+    build: .
+    command: ["peer", "8002", "/data/original.txt", "/data/manifest.txt"]
+    volumes:
+      - ./original.txt:/data/original.txt:ro
+      - ./manifest.txt:/data/manifest.txt:ro
+
+  peer3:
+    build: .
+    command: ["peer", "8003", "/data/original.txt", "/data/manifest.txt"]
+    volumes:
+      - ./original.txt:/data/original.txt:ro
+      - ./manifest.txt:/data/manifest.txt:ro
+
+  peer4:
+    build: .
+    command: ["peer", "8004", "/data/original.txt", "/data/manifest.txt"]
+    volumes:
+      - ./original.txt:/data/original.txt:ro
+      - ./manifest.txt:/data/manifest.txt:ro
+
+  joiner:
+    build: .
+    depends_on:
+      - peer1
+      - peer2
+      - peer3
+      - peer4
+    command:
+      [
+        "joiner",
+        "/data/manifest.txt",
+        "/output/downloaded.txt",
+        "peer1:8001",
+        "peer2:8002",
+        "peer3:8003",
+        "peer4:8004",
+      ]
+    volumes:
+      - ./manifest.txt:/data/manifest.txt:ro
+      - ./output:/output

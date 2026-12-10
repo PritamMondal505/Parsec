@@ -1,5 +1,4 @@
-
-use parsec::protocol::{decode_request, encode_request, ProtocolError};
+use parsec::protocol::{ProtocolError, decode_request, encode_request};
 
 #[test]
 fn test_encode_request() {

@@ -1,5 +1,4 @@
-
-use parsec::chunk::{get_chunk, ChunkError};
+use parsec::chunk::{ChunkError, get_chunk};
 use parsec::manifest::Manifest;
 
 fn create_manifest() -> Manifest {
@@ -15,10 +14,7 @@ fn test_first_chunk() {
     let file = b"ABCDEFGHIJ";
     let manifest = create_manifest();
 
-    assert_eq!(
-        get_chunk(file, &manifest, 0),
-        Ok(b"ABCD".to_vec())
-    );
+    assert_eq!(get_chunk(file, &manifest, 0), Ok(b"ABCD".to_vec()));
 }
 
 #[test]
@@ -26,10 +22,7 @@ fn test_middle_chunk() {
     let file = b"ABCDEFGHIJ";
     let manifest = create_manifest();
 
-    assert_eq!(
-        get_chunk(file, &manifest, 1),
-        Ok(b"EFGH".to_vec())
-    );
+    assert_eq!(get_chunk(file, &manifest, 1), Ok(b"EFGH".to_vec()));
 }
 
 #[test]
@@ -37,10 +30,7 @@ fn test_last_chunk() {
     let file = b"ABCDEFGHIJ";
     let manifest = create_manifest();
 
-    assert_eq!(
-        get_chunk(file, &manifest, 2),
-        Ok(b"IJ".to_vec())
-    );
+    assert_eq!(get_chunk(file, &manifest, 2), Ok(b"IJ".to_vec()));
 }
 
 #[test]
@@ -48,10 +38,7 @@ fn test_invalid_index() {
     let file = b"ABCDEFGHIJ";
     let manifest = create_manifest();
 
-    assert_eq!(
-        get_chunk(file, &manifest, 3),
-        Err(ChunkError::InvalidIndex)
-    );
+    assert_eq!(get_chunk(file, &manifest, 3), Err(ChunkError::InvalidIndex));
 }
 
 #[test]
@@ -74,8 +61,5 @@ fn test_file_smaller_than_chunk_size() {
         file_size: 3,
     };
 
-    assert_eq!(
-        get_chunk(file, &manifest, 0),
-        Ok(b"ABC".to_vec())
-    );
+    assert_eq!(get_chunk(file, &manifest, 0), Ok(b"ABC".to_vec()));
 }

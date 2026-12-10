@@ -13,6 +13,7 @@ pub fn run_server(listener: TcpListener, file: Vec<u8>, manifest: Manifest) -> s
                 continue;
             }
         };
+        println!("Client connected");
         // handle request
         let mut buffer = [0u8; 4];
         match stream.read_exact(&mut buffer) {
@@ -24,7 +25,7 @@ pub fn run_server(listener: TcpListener, file: Vec<u8>, manifest: Manifest) -> s
         }
         let chunk_index = decode_request(&buffer, manifest.chunk_count);
         let index: u32 = match chunk_index {
-            Ok(index) => index as u32,
+            Ok(index) => index,
             Err(error) => {
                 let response = match error {
                     ProtocolError::InvalidIndex => Response::Err(1),
@@ -32,7 +33,7 @@ pub fn run_server(listener: TcpListener, file: Vec<u8>, manifest: Manifest) -> s
                 };
                 let payload = encode_response(&response);
                 match payload {
-                     Ok(data) => match stream.write_all(&data) {
+                    Ok(data) => match stream.write_all(&data) {
                         Ok(()) => {}
                         Err(error) => {
                             eprintln!("Failed to write into stream: {}", error);
@@ -47,6 +48,7 @@ pub fn run_server(listener: TcpListener, file: Vec<u8>, manifest: Manifest) -> s
                 continue;
             }
         };
+        println!("Chunk index request : {index}");
         let chunk = get_chunk(&file, &manifest, index);
         match chunk {
             Ok(chunk) => {
@@ -78,7 +80,7 @@ pub fn run_server(listener: TcpListener, file: Vec<u8>, manifest: Manifest) -> s
             _ => {
                 let payload = encode_response(&Response::Err(2));
                 match payload {
-                     Ok(data) => match stream.write_all(&data) {
+                    Ok(data) => match stream.write_all(&data) {
                         Ok(()) => {}
                         Err(error) => {
                             eprintln!("Failed to write into stream: {}", error);
@@ -93,5 +95,6 @@ pub fn run_server(listener: TcpListener, file: Vec<u8>, manifest: Manifest) -> s
             }
         }
     }
+    println!("Chunk sent successfully. Disconnecting from client");
     Ok(())
 }

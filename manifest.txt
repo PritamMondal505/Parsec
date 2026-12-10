@@ -1,4 +1,4 @@
 # manifest.txt
-chunk_size=4096
-chunk_count=26
-file_size=104857
+chunk_size=1024
+chunk_count=5
+file_size=4775

@@ -28,13 +28,12 @@ pub fn fetch_chunk(address: &str, index: u32, manifest: &Manifest) -> Result<Vec
     };
     let chunk_index: u32 = index;
     let request = encode_request(chunk_index);
-    let expected_chunk_length;
-    if index == manifest.chunk_count - 1 {
-        expected_chunk_length =
-            (manifest.file_size - (index as u64 * manifest.chunk_size as u64)) as u32;
+
+    let expected_chunk_length = if index == manifest.chunk_count - 1 {
+        (manifest.file_size - (index as u64 * manifest.chunk_size as u64)) as u32
     } else {
-        expected_chunk_length = manifest.chunk_size;
-    }
+        manifest.chunk_size
+    };
     match stream.write_all(&request) {
         Ok(()) => {}
         Err(error) => return Err(ClientError::RequestFailed(error)),
@@ -70,32 +69,30 @@ pub fn fetch_chunk(address: &str, index: u32, manifest: &Manifest) -> Result<Vec
 pub fn fetch_file(
     peers: &[String],
     manifest: &Manifest,
-    output_path: &str) -> Result<(), ClientError> {
-        if peers.is_empty() {
-    return Err(ClientError::NoPeers);
-}
+    output_path: &str,
+) -> Result<(), ClientError> {
+    if peers.is_empty() {
+        return Err(ClientError::NoPeers);
+    }
     let chunk_count = manifest.chunk_count;
     let mut arr: Vec<u8> = Vec::new();
     for chunk_index in 0..chunk_count {
-        let chunk = match fetch_chunk(
+        let chunk = fetch_chunk(
             &peers[chunk_index as usize % peers.len()],
             chunk_index,
             manifest,
-        ) {
-            Ok(data) => data,
-            Err(error) => return Err(error),
-        };
+        )?;
         arr.extend(chunk);
     }
 
-    let mut output = match File::create(output_path){
-        Ok(file)=>file,
-        Err(error)=>return Err(ClientError::FileCreateFailed(error)),
+    let mut output = match File::create(output_path) {
+        Ok(file) => file,
+        Err(error) => return Err(ClientError::FileCreateFailed(error)),
     };
 
-    match output.write_all(&arr){
-        Ok(())=> {},
-        Err(error)=>return Err(ClientError::FileWriteFailed(error)),
+    match output.write_all(&arr) {
+        Ok(()) => {}
+        Err(error) => return Err(ClientError::FileWriteFailed(error)),
     };
     Ok(())
 }
