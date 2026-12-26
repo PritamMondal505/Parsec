@@ -1,13 +1,21 @@
 use parsec::chunk::{ChunkError, get_chunk};
 use parsec::manifest::Manifest;
+use sha2::{Digest, Sha256};
 
 fn create_manifest() -> Manifest {
     Manifest {
         chunk_size: 4,
         chunk_count: 3,
         file_size: 10,
+        file_hash: Sha256::digest(b"ABCDEFGHIJ").into(),
+        chunk_hashes: vec![
+            Sha256::digest(b"ABCD").into(),
+            Sha256::digest(b"EFGH").into(),
+            Sha256::digest(b"IJ").into(),
+        ],
     }
 }
+
 
 #[test]
 fn test_first_chunk() {
@@ -59,6 +67,8 @@ fn test_file_smaller_than_chunk_size() {
         chunk_size: 4,
         chunk_count: 1,
         file_size: 3,
+        file_hash: [0u8; 32],
+        chunk_hashes: vec![],
     };
 
     assert_eq!(get_chunk(file, &manifest, 0), Ok(b"ABC".to_vec()));

@@ -1,6 +1,8 @@
 use crate::manifest::Manifest;
 use crate::protocol;
 use crate::protocol::encode_request;
+use crate::verify;
+use crate::verify::VerifyError;
 use std::fs::File;
 use std::io::Read;
 use std::io::Write;
@@ -17,6 +19,7 @@ pub enum ClientError {
     Protocol(protocol::ProtocolError),
     FileCreateFailed(std::io::Error),
     FileWriteFailed(std::io::Error),
+    VerificationFailed(VerifyError),
     NoPeers,
     ServerError(u8),
 }
@@ -62,7 +65,10 @@ pub fn fetch_chunk(address: &str, index: u32, manifest: &Manifest) -> Result<Vec
         Ok(()) => {}
         Err(error) => return Err(ClientError::PayloadReadFailed(error)),
     };
-
+    match verify::verify_chunk(index, &chunk, manifest) {
+        Ok(()) => {}
+        Err(error) => return Err(ClientError::VerificationFailed(error)),
+    }
     Ok(chunk)
 }
 
@@ -89,6 +95,11 @@ pub fn fetch_file(
         Ok(file) => file,
         Err(error) => return Err(ClientError::FileCreateFailed(error)),
     };
+
+    match verify::verify_hash(&arr, &manifest.file_hash) {
+        Ok(_) => {}
+        Err(error) => return Err(ClientError::VerificationFailed(error)),
+    }
 
     match output.write_all(&arr) {
         Ok(()) => {}

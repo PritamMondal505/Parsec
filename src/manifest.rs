@@ -5,12 +5,15 @@ pub struct Manifest {
     pub chunk_size: u32,
     pub chunk_count: u32,
     pub file_size: u64,
+    pub file_hash: [u8; 32],
+    pub chunk_hashes: Vec<[u8; 32]>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ManifestError {
     MissingField(&'static str),
     Malformed,
+    InvalidHex,
     ZeroValue(&'static str),
     Inconsistent, // too large, or the numbers don't agree
 }
@@ -20,6 +23,8 @@ impl Manifest {
         let mut size = None;
         let mut count = None;
         let mut file = None;
+        let mut file_hash = None;
+        let mut chunk_hashes = Vec::new();
 
         for line in text.lines() {
             let line = line.trim();
@@ -32,29 +37,33 @@ impl Manifest {
                 None => return Err(ManifestError::Malformed),
             };
             let key = key.trim();
+            let value = value.trim();
 
-            // ignore other keys, such as hash fields
-            if key != "chunk_size" && key != "chunk_count" && key != "file_size" {
-                continue;
-            }
-
-            let number: u64 = match value.trim().parse() {
-                Ok(n) => n,
-                Err(_) => return Err(ManifestError::Malformed),
-            };
-
-            if key == "chunk_size" {
-                size = Some(number);
-            } else if key == "chunk_count" {
-                count = Some(number);
-            } else {
-                file = Some(number);
+            match key {
+                "chunk_size" | "chunk_count" | "file_size" => {
+                    let number: u64 = value.parse().map_err(|_| ManifestError::Malformed)?;
+                    if key == "chunk_size" {
+                        size = Some(number);
+                    } else if key == "chunk_count" {
+                        count = Some(number);
+                    } else {
+                        file = Some(number);
+                    }
+                }
+                "file_hash" => {
+                    file_hash = Some(parse_hex_hash(value)?);
+                }
+                "chunk_hash" => {
+                    chunk_hashes.push(parse_hex_hash(value)?);
+                }
+                _ => continue,
             }
         }
 
         let size = required(size, "chunk_size")?;
         let count = required(count, "chunk_count")?;
         let file_size = required(file, "file_size")?;
+        let file_hash = file_hash.ok_or(ManifestError::MissingField("file_hash"))?;
 
         if size > MAX_CHUNK_SIZE || count > u64::from(u32::MAX) {
             return Err(ManifestError::Inconsistent);
@@ -64,7 +73,7 @@ impl Manifest {
         if file_size % size != 0 {
             expected_count += 1; // the shorter last chunk
         }
-        if count != expected_count {
+        if count != expected_count || chunk_hashes.len() != count as usize {
             return Err(ManifestError::Inconsistent);
         }
 
@@ -72,6 +81,8 @@ impl Manifest {
             chunk_size: size as u32,
             chunk_count: count as u32,
             file_size,
+            file_hash,
+            chunk_hashes,
         })
     }
 
@@ -88,6 +99,12 @@ impl Manifest {
             Some(chunk_size)
         }
     }
+}
+
+fn parse_hex_hash(value: &str) -> Result<[u8; 32], ManifestError> {
+    let mut hash = [0u8; 32];
+    hex::decode_to_slice(value, &mut hash).map_err(|_| ManifestError::InvalidHex)?;
+    Ok(hash)
 }
 
 fn required(value: Option<u64>, name: &'static str) -> Result<u64, ManifestError> {
