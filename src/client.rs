@@ -181,15 +181,16 @@ pub async fn fetch_file(
     arr.extend(chunk);
     }
 
-    let mut output = match File::create(output_path).await {
-        Ok(file) => file,
-        Err(error) => return Err(ClientError::FileCreateFailed(error)),
-    };
-
+   
     match verify::verify_hash(&arr, &manifest.file_hash).await {
         Ok(_) => {}
         Err(error) => return Err(ClientError::VerificationFailed(error)),
     }
+
+    let mut output = match File::create(output_path).await {
+        Ok(file) => file,
+        Err(error) => return Err(ClientError::FileCreateFailed(error)),
+    };
 
     match output.write_all(&arr).await {
         Ok(_) => {}

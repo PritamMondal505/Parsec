@@ -274,6 +274,232 @@ async fn test_fetch_file_concurrent_success() {
 }
 
 #[tokio::test]
+async fn test_reassembly_out_of_order_arrival() {
+    let data = b"ABCDEFGHIJ".to_vec();
+    let manifest = create_manifest();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let server_data = data.clone();
+    let server_manifest = manifest.clone();
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let d = server_data.clone();
+            let m = server_manifest.clone();
+            tokio::spawn(async move {
+                let mut req = [0u8; 4];
+                if stream.read_exact(&mut req).await.is_ok()
+                    && let Ok(idx) = decode_request(&req, m.chunk_count)
+                {
+                    // Delay earlier chunks more so chunks arrive out of order (2, then 1, then 0).
+                    let delay_ms = match idx {
+                        0 => 120,
+                        1 => 40,
+                        _ => 0,
+                    };
+                    if delay_ms > 0 {
+                        tokio::time::sleep(tokio::time::Duration::from_millis(delay_ms)).await;
+                    }
+                    let start = (idx * m.chunk_size) as usize;
+                    let end = (start + m.chunk_size as usize).min(d.len());
+                    let resp = encode_response(&Response::Success(d[start..end].to_vec())).unwrap();
+                    let _ = stream.write_all(&resp).await;
+                }
+            });
+        }
+    });
+
+    let out_path = std::env::temp_dir().join("parsec_test_out_of_order.txt");
+    let out_str = out_path.to_str().unwrap();
+
+    fetch_file(&[addr], &manifest, out_str).await.unwrap();
+
+    let downloaded = std::fs::read(&out_path).unwrap();
+    assert_eq!(downloaded, data);
+    let _ = std::fs::remove_file(&out_path);
+}
+
+#[tokio::test]
+async fn test_reassembly_out_of_order_arrival() {
+    let data = b"ABCDEFGHIJ".to_vec();
+    let manifest = create_manifest();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let server_data = data.clone();
+    let server_manifest = manifest.clone();
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let d = server_data.clone();
+            let m = server_manifest.clone();
+            tokio::spawn(async move {
+                let mut req = [0u8; 4];
+                if stream.read_exact(&mut req).await.is_ok()
+                    && let Ok(idx) = decode_request(&req, m.chunk_count)
+                {
+                    // Delay earlier chunks more so chunks arrive out of order (2, then 1, then 0).
+                    let delay_ms = match idx {
+                        0 => 120,
+                        1 => 40,
+                        _ => 0,
+                    };
+                    if delay_ms > 0 {
+                        tokio::time::sleep(tokio::time::Duration::from_millis(delay_ms)).await;
+                    }
+                    let start = (idx * m.chunk_size) as usize;
+                    let end = (start + m.chunk_size as usize).min(d.len());
+                    let resp = encode_response(&Response::Success(d[start..end].to_vec())).unwrap();
+                    let _ = stream.write_all(&resp).await;
+                }
+            });
+        }
+    });
+
+    let out_path = std::env::temp_dir().join("parsec_test_out_of_order.txt");
+    let out_str = out_path.to_str().unwrap();
+
+    fetch_file(&[addr], &manifest, out_str).await.unwrap();
+
+    let downloaded = std::fs::read(&out_path).unwrap();
+    assert_eq!(downloaded, data);
+    let _ = std::fs::remove_file(&out_path);
+}
+
+#[tokio::test]
+async fn test_reassembly_missing_chunk() {
+    let data = b"ABCDEFGHIJ".to_vec();
+    let manifest = create_manifest();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let server_data = data.clone();
+    let server_manifest = manifest.clone();
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let d = server_data.clone();
+            let m = server_manifest.clone();
+            tokio::spawn(async move {
+                let mut req = [0u8; 4];
+                if stream.read_exact(&mut req).await.is_ok()
+                    && let Ok(idx) = decode_request(&req, m.chunk_count)
+                {
+                    if idx == 2 {
+                        // Simulate missing chunk 2 by closing without responding.
+                        return;
+                    }
+                    let start = (idx * m.chunk_size) as usize;
+                    let end = (start + m.chunk_size as usize).min(d.len());
+                    let resp = encode_response(&Response::Success(d[start..end].to_vec())).unwrap();
+                    let _ = stream.write_all(&resp).await;
+                }
+            });
+        }
+    });
+
+    let out_path = std::env::temp_dir().join("parsec_test_missing_chunk.txt");
+    let _ = std::fs::remove_file(&out_path);
+    let out_str = out_path.to_str().unwrap();
+
+    let result = fetch_file(&[addr], &manifest, out_str).await;
+    assert!(result.is_err());
+    assert!(!out_path.exists());
+}
+
+#[tokio::test]
+async fn test_reassembly_whole_file_hash_mismatch() {
+    let data = b"ABCDEFGHIJ".to_vec();
+    let mut manifest = create_manifest();
+    manifest.file_hash = [0xFFu8; 32]; // Corrupt whole-file hash while chunk hashes remain valid.
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let d = data.clone();
+    let m = manifest.clone();
+    tokio::spawn(async move {
+        let _ = run_server(listener, d, m).await;
+    });
+
+    let out_path = std::env::temp_dir().join("parsec_test_file_hash_mismatch.txt");
+    let out_str = out_path.to_str().unwrap();
+
+    let result = fetch_file(&[addr], &manifest, out_str).await;
+    assert!(matches!(
+        result,
+        Err(ClientError::VerificationFailed(VerifyError::HashMismatch))
+    ));
+    let _ = std::fs::remove_file(&out_path);
+}
+
+#[tokio::test]
+async fn test_reassembly_missing_chunk() {
+    let data = b"ABCDEFGHIJ".to_vec();
+    let manifest = create_manifest();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let server_data = data.clone();
+    let server_manifest = manifest.clone();
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let d = server_data.clone();
+            let m = server_manifest.clone();
+            tokio::spawn(async move {
+                let mut req = [0u8; 4];
+                if stream.read_exact(&mut req).await.is_ok()
+                    && let Ok(idx) = decode_request(&req, m.chunk_count)
+                {
+                    if idx == 2 {
+                        // Simulate missing chunk 2 by closing without responding.
+                        return;
+                    }
+                    let start = (idx * m.chunk_size) as usize;
+                    let end = (start + m.chunk_size as usize).min(d.len());
+                    let resp = encode_response(&Response::Success(d[start..end].to_vec())).unwrap();
+                    let _ = stream.write_all(&resp).await;
+                }
+            });
+        }
+    });
+
+    let out_path = std::env::temp_dir().join("parsec_test_missing_chunk.txt");
+    let _ = std::fs::remove_file(&out_path);
+    let out_str = out_path.to_str().unwrap();
+
+    let result = fetch_file(&[addr], &manifest, out_str).await;
+    assert!(result.is_err());
+    assert!(!out_path.exists());
+}
+
+#[tokio::test]
+async fn test_reassembly_whole_file_hash_mismatch() {
+    let data = b"ABCDEFGHIJ".to_vec();
+    let mut manifest = create_manifest();
+    manifest.file_hash = [0xFFu8; 32]; // Corrupt whole-file hash while chunk hashes remain valid.
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let d = data.clone();
+    let m = manifest.clone();
+    tokio::spawn(async move {
+        let _ = run_server(listener, d, m).await;
+    });
+
+    let out_path = std::env::temp_dir().join("parsec_test_file_hash_mismatch.txt");
+    let out_str = out_path.to_str().unwrap();
+
+    let result = fetch_file(&[addr], &manifest, out_str).await;
+    assert!(matches!(
+        result,
+        Err(ClientError::VerificationFailed(VerifyError::HashMismatch))
+    ));
+    let _ = std::fs::remove_file(&out_path);
+}
+
+#[tokio::test]
 async fn test_fetch_file_with_always_failing_peer() {
     let data = b"ABCDEFGHIJ".to_vec();
     let manifest = create_manifest();
@@ -303,6 +529,119 @@ async fn test_fetch_file_with_always_failing_peer() {
 
     let downloaded = std::fs::read(&out_path).unwrap();
     assert_eq!(downloaded, data);
+    let _ = std::fs::remove_file(&out_path);
+}
+
+#[tokio::test]
+async fn test_reassembly_out_of_order_arrival() {
+    let data = b"ABCDEFGHIJ".to_vec();
+    let manifest = create_manifest();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let server_data = data.clone();
+    let server_manifest = manifest.clone();
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let d = server_data.clone();
+            let m = server_manifest.clone();
+            tokio::spawn(async move {
+                let mut req = [0u8; 4];
+                if stream.read_exact(&mut req).await.is_ok()
+                    && let Ok(idx) = decode_request(&req, m.chunk_count)
+                {
+                    // Delay earlier chunks more so chunks arrive out of order (2, then 1, then 0).
+                    let delay_ms = match idx {
+                        0 => 120,
+                        1 => 40,
+                        _ => 0,
+                    };
+                    if delay_ms > 0 {
+                        tokio::time::sleep(tokio::time::Duration::from_millis(delay_ms)).await;
+                    }
+                    let start = (idx * m.chunk_size) as usize;
+                    let end = (start + m.chunk_size as usize).min(d.len());
+                    let resp = encode_response(&Response::Success(d[start..end].to_vec())).unwrap();
+                    let _ = stream.write_all(&resp).await;
+                }
+            });
+        }
+    });
+
+    let out_path = std::env::temp_dir().join("parsec_test_out_of_order.txt");
+    let out_str = out_path.to_str().unwrap();
+
+    fetch_file(&[addr], &manifest, out_str).await.unwrap();
+
+    let downloaded = std::fs::read(&out_path).unwrap();
+    assert_eq!(downloaded, data);
+    let _ = std::fs::remove_file(&out_path);
+}
+
+#[tokio::test]
+async fn test_reassembly_missing_chunk() {
+    let data = b"ABCDEFGHIJ".to_vec();
+    let manifest = create_manifest();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let server_data = data.clone();
+    let server_manifest = manifest.clone();
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let d = server_data.clone();
+            let m = server_manifest.clone();
+            tokio::spawn(async move {
+                let mut req = [0u8; 4];
+                if stream.read_exact(&mut req).await.is_ok()
+                    && let Ok(idx) = decode_request(&req, m.chunk_count)
+                {
+                    if idx == 2 {
+                        // Simulate missing chunk 2 by closing without responding.
+                        return;
+                    }
+                    let start = (idx * m.chunk_size) as usize;
+                    let end = (start + m.chunk_size as usize).min(d.len());
+                    let resp = encode_response(&Response::Success(d[start..end].to_vec())).unwrap();
+                    let _ = stream.write_all(&resp).await;
+                }
+            });
+        }
+    });
+
+    let out_path = std::env::temp_dir().join("parsec_test_missing_chunk.txt");
+    let _ = std::fs::remove_file(&out_path);
+    let out_str = out_path.to_str().unwrap();
+
+    let result = fetch_file(&[addr], &manifest, out_str).await;
+    assert!(result.is_err());
+    assert!(!out_path.exists());
+}
+
+#[tokio::test]
+async fn test_reassembly_whole_file_hash_mismatch() {
+    let data = b"ABCDEFGHIJ".to_vec();
+    let mut manifest = create_manifest();
+    manifest.file_hash = [0xFFu8; 32]; // Corrupt whole-file hash while chunk hashes remain valid.
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let d = data.clone();
+    let m = manifest.clone();
+    tokio::spawn(async move {
+        let _ = run_server(listener, d, m).await;
+    });
+
+    let out_path = std::env::temp_dir().join("parsec_test_file_hash_mismatch.txt");
+    let out_str = out_path.to_str().unwrap();
+
+    let result = fetch_file(&[addr], &manifest, out_str).await;
+    assert!(matches!(
+        result,
+        Err(ClientError::VerificationFailed(VerifyError::HashMismatch))
+    ));
     let _ = std::fs::remove_file(&out_path);
 }
 
@@ -351,5 +690,118 @@ async fn test_fetch_file_with_slow_peer() {
 
     let downloaded = std::fs::read(&out_path).unwrap();
     assert_eq!(downloaded, data);
+    let _ = std::fs::remove_file(&out_path);
+}
+
+#[tokio::test]
+async fn test_reassembly_out_of_order_arrival() {
+    let data = b"ABCDEFGHIJ".to_vec();
+    let manifest = create_manifest();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let server_data = data.clone();
+    let server_manifest = manifest.clone();
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let d = server_data.clone();
+            let m = server_manifest.clone();
+            tokio::spawn(async move {
+                let mut req = [0u8; 4];
+                if stream.read_exact(&mut req).await.is_ok()
+                    && let Ok(idx) = decode_request(&req, m.chunk_count)
+                {
+                    // Delay earlier chunks more so chunks arrive out of order (2, then 1, then 0).
+                    let delay_ms = match idx {
+                        0 => 120,
+                        1 => 40,
+                        _ => 0,
+                    };
+                    if delay_ms > 0 {
+                        tokio::time::sleep(tokio::time::Duration::from_millis(delay_ms)).await;
+                    }
+                    let start = (idx * m.chunk_size) as usize;
+                    let end = (start + m.chunk_size as usize).min(d.len());
+                    let resp = encode_response(&Response::Success(d[start..end].to_vec())).unwrap();
+                    let _ = stream.write_all(&resp).await;
+                }
+            });
+        }
+    });
+
+    let out_path = std::env::temp_dir().join("parsec_test_out_of_order.txt");
+    let out_str = out_path.to_str().unwrap();
+
+    fetch_file(&[addr], &manifest, out_str).await.unwrap();
+
+    let downloaded = std::fs::read(&out_path).unwrap();
+    assert_eq!(downloaded, data);
+    let _ = std::fs::remove_file(&out_path);
+}
+
+#[tokio::test]
+async fn test_reassembly_missing_chunk() {
+    let data = b"ABCDEFGHIJ".to_vec();
+    let manifest = create_manifest();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let server_data = data.clone();
+    let server_manifest = manifest.clone();
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let d = server_data.clone();
+            let m = server_manifest.clone();
+            tokio::spawn(async move {
+                let mut req = [0u8; 4];
+                if stream.read_exact(&mut req).await.is_ok()
+                    && let Ok(idx) = decode_request(&req, m.chunk_count)
+                {
+                    if idx == 2 {
+                        // Simulate missing chunk 2 by closing without responding.
+                        return;
+                    }
+                    let start = (idx * m.chunk_size) as usize;
+                    let end = (start + m.chunk_size as usize).min(d.len());
+                    let resp = encode_response(&Response::Success(d[start..end].to_vec())).unwrap();
+                    let _ = stream.write_all(&resp).await;
+                }
+            });
+        }
+    });
+
+    let out_path = std::env::temp_dir().join("parsec_test_missing_chunk.txt");
+    let _ = std::fs::remove_file(&out_path);
+    let out_str = out_path.to_str().unwrap();
+
+    let result = fetch_file(&[addr], &manifest, out_str).await;
+    assert!(result.is_err());
+    assert!(!out_path.exists());
+}
+
+#[tokio::test]
+async fn test_reassembly_whole_file_hash_mismatch() {
+    let data = b"ABCDEFGHIJ".to_vec();
+    let mut manifest = create_manifest();
+    manifest.file_hash = [0xFFu8; 32]; // Corrupt whole-file hash while chunk hashes remain valid.
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let d = data.clone();
+    let m = manifest.clone();
+    tokio::spawn(async move {
+        let _ = run_server(listener, d, m).await;
+    });
+
+    let out_path = std::env::temp_dir().join("parsec_test_file_hash_mismatch.txt");
+    let out_str = out_path.to_str().unwrap();
+
+    let result = fetch_file(&[addr], &manifest, out_str).await;
+    assert!(matches!(
+        result,
+        Err(ClientError::VerificationFailed(VerifyError::HashMismatch))
+    ));
     let _ = std::fs::remove_file(&out_path);
 }
