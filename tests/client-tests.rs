@@ -1,4 +1,4 @@
-use parsec::client::{ClientError, fetch_chunk};
+use parsec::client::{ClientError, fetch_chunk, fetch_chunk_with_failover};
 use parsec::manifest::Manifest;
 use parsec::protocol::{Response, decode_request, encode_response};
 use parsec::verify::VerifyError;
@@ -140,4 +140,100 @@ async fn test_fetch_chunk_hang_timeout() {
     let result = fetch_chunk(&address.to_string(), 1, &manifest).await;
 
     assert!(matches!(result, Err(ClientError::TimeOut)));
+}
+
+#[tokio::test]
+async fn test_retry_success() {
+    let manifest = create_manifest();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+
+    let server_task = tokio::spawn(async move {
+        // First attempt: close immediately without responding.
+        let (stream, _) = listener.accept().await.unwrap();
+        drop(stream);
+
+        // Second attempt: respond with valid chunk 1.
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0u8; 4];
+        stream.read_exact(&mut request).await.unwrap();
+        let response = encode_response(&Response::Success(b"EFGH".to_vec())).unwrap();
+        stream.write_all(&response).await.unwrap();
+    });
+
+    let peers = vec![address];
+    let result = fetch_chunk_with_failover(&peers, 1, &manifest, 5, 1).await;
+
+    assert_eq!(result.unwrap(), b"EFGH".to_vec());
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_failover_success() {
+    let manifest = create_manifest();
+
+    let bad_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bad_addr = bad_listener.local_addr().unwrap().to_string();
+
+    let good_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let good_addr = good_listener.local_addr().unwrap().to_string();
+
+    let bad_task = tokio::spawn(async move {
+        for _ in 0..=1 {
+            let (mut stream, _) = bad_listener.accept().await.unwrap();
+            let mut request = [0u8; 4];
+            let _ = stream.read_exact(&mut request).await;
+            let response = encode_response(&Response::Success(b"XXXX".to_vec())).unwrap();
+            let _ = stream.write_all(&response).await;
+        }
+    });
+
+    let good_task = tokio::spawn(async move {
+        let (mut stream, _) = good_listener.accept().await.unwrap();
+        let mut request = [0u8; 4];
+        stream.read_exact(&mut request).await.unwrap();
+        let response = encode_response(&Response::Success(b"EFGH".to_vec())).unwrap();
+        stream.write_all(&response).await.unwrap();
+    });
+
+    let peers = vec![bad_addr, good_addr];
+    let result = fetch_chunk_with_failover(&peers, 1, &manifest, 5, 1).await;
+
+    assert_eq!(result.unwrap(), b"EFGH".to_vec());
+    bad_task.await.unwrap();
+    good_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_all_peers_fail() {
+    let manifest = create_manifest();
+
+    let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr1 = l1.local_addr().unwrap().to_string();
+
+    let l2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = l2.local_addr().unwrap().to_string();
+
+    let t1 = tokio::spawn(async move {
+        for _ in 0..=1 {
+            if let Ok((stream, _)) = l1.accept().await {
+                drop(stream);
+            }
+        }
+    });
+
+    let t2 = tokio::spawn(async move {
+        for _ in 0..=1 {
+            if let Ok((stream, _)) = l2.accept().await {
+                drop(stream);
+            }
+        }
+    });
+
+    let peers = vec![addr1, addr2];
+    let result = fetch_chunk_with_failover(&peers, 1, &manifest, 5, 1).await;
+
+    assert!(result.is_err());
+    t1.await.unwrap();
+    t2.await.unwrap();
 }

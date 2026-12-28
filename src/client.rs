@@ -6,8 +6,10 @@ use crate::verify::VerifyError;
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::task::JoinHandle;
 use std::vec;
 use tokio::time::{timeout, Duration};
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub enum ClientError {
@@ -22,6 +24,7 @@ pub enum ClientError {
     VerificationFailed(VerifyError),
     NoPeers,
     TimeOut,
+    ChunkFetchError(u32),
     ServerError(u8),
 }
 
@@ -78,6 +81,55 @@ pub async fn fetch_chunk(address: &str, index: u32, manifest: &Manifest) -> Resu
     Ok(chunk)
 }
 
+pub fn is_retryable(err: &ClientError) -> bool {
+    match err {
+        ClientError::TimeOut
+        | ClientError::ConnectionFailed(_)
+        | ClientError::RequestFailed(_)
+        | ClientError::HeaderReadFailed(_)
+        | ClientError::PayloadReadFailed(_)
+        | ClientError::VerificationFailed(_) => true,
+
+        ClientError::ServerError(2) => true,
+
+        ClientError::ServerError(1)
+        | ClientError::NoPeers
+        | ClientError::InvalidChunkLength
+        | ClientError::Protocol(_)
+        | ClientError::FileCreateFailed(_)
+        | ClientError::ChunkFetchError(_)
+        | ClientError::FileWriteFailed(_) => false,
+
+        ClientError::ServerError(_) => false,
+    }
+}
+
+pub async fn fetch_chunk_with_failover(peers: &[String], index: u32, manifest: &Manifest, dur:u64, max_retry:u32) -> Result<Vec<u8>, ClientError> {
+    if peers.len()==0
+    {return Err(ClientError::NoPeers);
+    }
+    for cur_peer in 0..peers.len(){
+        for _retry in 0..max_retry+1 {
+            let address=&peers[cur_peer];
+            match timeout(Duration::from_secs(dur), fetch_chunk(&address, index, manifest)).await {
+                Ok(chunk)=> match chunk{
+                    Ok(chunk)=> return Ok(chunk),
+                    Err(err)=> {
+                        if is_retryable(&err){
+                            continue;
+                        }else{
+                            return Err(err);
+                        }
+                    }
+                }
+                _=> {continue;}
+            }
+        }
+    }
+    Err(ClientError::TimeOut)
+}
+
+
 pub async fn fetch_file(
     peers: &[String],
     manifest: &Manifest,
@@ -86,20 +138,37 @@ pub async fn fetch_file(
     if peers.is_empty() {
         return Err(ClientError::NoPeers);
     }
+    let peers = Arc::new(peers.to_vec());
+    let manifest = Arc::new(manifest.clone()); 
     let dur:u64 =5;
     let chunk_count = manifest.chunk_count;
     let mut arr: Vec<u8> = Vec::new();
+    let mut handles: Vec<JoinHandle<Result<Vec<u8>, ClientError>>> = Vec::new();
+    let max_retry=5;
     for chunk_index in 0..chunk_count {
-        let chunk = match timeout(Duration::from_secs_f64(dur as f64), fetch_chunk(
-            &peers[chunk_index as usize % peers.len()],
-            chunk_index,
-            manifest,
-        )).await {
-            Ok(chunk)=>chunk?,
-            Err(_)=> {return Err(ClientError::TimeOut);}
-            
-        };
-        arr.extend(chunk);
+        let peers = Arc::clone(&peers);
+        let manifest = Arc::clone(&manifest);
+        let handle = tokio::spawn(async move {
+        fetch_chunk_with_failover(
+        &peers,
+        chunk_index,
+        &manifest,
+        dur,
+        max_retry,
+        ).await
+        });
+        handles.push(handle);
+    }
+
+    let mut count=0;
+    for handle in handles {
+        count+=1;
+    let chunk = match handle.await{
+        Ok(Ok(chunk))=>chunk,
+        Ok(Err(err))=>return Err(err),
+        _=> return Err(ClientError::ChunkFetchError(count))
+    };
+    arr.extend(chunk);
     }
 
     let mut output = match File::create(output_path).await {
