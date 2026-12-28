@@ -1,6 +1,7 @@
-use parsec::client::{ClientError, fetch_chunk, fetch_chunk_with_failover};
+use parsec::client::{ClientError, fetch_chunk, fetch_chunk_with_failover, fetch_file};
 use parsec::manifest::Manifest;
 use parsec::protocol::{Response, decode_request, encode_response};
+use parsec::server::run_server;
 use parsec::verify::VerifyError;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -236,4 +237,119 @@ async fn test_all_peers_fail() {
     assert!(result.is_err());
     t1.await.unwrap();
     t2.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_fetch_file_concurrent_success() {
+    let data = b"ABCDEFGHIJ".to_vec();
+    let manifest = create_manifest();
+
+    let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr1 = l1.local_addr().unwrap().to_string();
+    let l2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = l2.local_addr().unwrap().to_string();
+
+    let d1 = data.clone();
+    let m1 = manifest.clone();
+    tokio::spawn(async move {
+        let _ = run_server(l1, d1, m1).await;
+    });
+
+    let d2 = data.clone();
+    let m2 = manifest.clone();
+    tokio::spawn(async move {
+        let _ = run_server(l2, d2, m2).await;
+    });
+
+    let out_path = std::env::temp_dir().join("parsec_test_concurrent_success.txt");
+    let out_str = out_path.to_str().unwrap();
+
+    fetch_file(&[addr1, addr2], &manifest, out_str)
+        .await
+        .unwrap();
+
+    let downloaded = std::fs::read(&out_path).unwrap();
+    assert_eq!(downloaded, data);
+    let _ = std::fs::remove_file(&out_path);
+}
+
+#[tokio::test]
+async fn test_fetch_file_with_always_failing_peer() {
+    let data = b"ABCDEFGHIJ".to_vec();
+    let manifest = create_manifest();
+
+    let bad_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bad_addr = bad_listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = bad_listener.accept().await {
+            drop(stream);
+        }
+    });
+
+    let good_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let good_addr = good_listener.local_addr().unwrap().to_string();
+    let d = data.clone();
+    let m = manifest.clone();
+    tokio::spawn(async move {
+        let _ = run_server(good_listener, d, m).await;
+    });
+
+    let out_path = std::env::temp_dir().join("parsec_test_failing_peer.txt");
+    let out_str = out_path.to_str().unwrap();
+
+    fetch_file(&[bad_addr, good_addr], &manifest, out_str)
+        .await
+        .unwrap();
+
+    let downloaded = std::fs::read(&out_path).unwrap();
+    assert_eq!(downloaded, data);
+    let _ = std::fs::remove_file(&out_path);
+}
+
+#[tokio::test]
+async fn test_fetch_file_with_slow_peer() {
+    let data = b"ABCDEFGHIJ".to_vec();
+    let manifest = create_manifest();
+
+    let slow_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let slow_addr = slow_listener.local_addr().unwrap().to_string();
+    let slow_data = data.clone();
+    let slow_manifest = manifest.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = slow_listener.accept().await {
+            let d = slow_data.clone();
+            let m = slow_manifest.clone();
+            tokio::spawn(async move {
+                let mut req = [0u8; 4];
+                if stream.read_exact(&mut req).await.is_ok()
+                    && let Ok(idx) = decode_request(&req, m.chunk_count)
+                {
+                    tokio::time::sleep(tokio::time::Duration::from_millis(150)).await;
+                    let start = (idx * m.chunk_size) as usize;
+                    let end = (start + m.chunk_size as usize).min(d.len());
+                    let resp = encode_response(&Response::Success(d[start..end].to_vec())).unwrap();
+                    let _ = stream.write_all(&resp).await;
+                }
+            });
+        }
+    });
+
+    let fast_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fast_addr = fast_listener.local_addr().unwrap().to_string();
+    let d = data.clone();
+    let m = manifest.clone();
+    tokio::spawn(async move {
+        let _ = run_server(fast_listener, d, m).await;
+    });
+
+    let out_path = std::env::temp_dir().join("parsec_test_slow_peer.txt");
+    let out_str = out_path.to_str().unwrap();
+
+    fetch_file(&[slow_addr, fast_addr], &manifest, out_str)
+        .await
+        .unwrap();
+
+    let downloaded = std::fs::read(&out_path).unwrap();
+    assert_eq!(downloaded, data);
+    let _ = std::fs::remove_file(&out_path);
 }

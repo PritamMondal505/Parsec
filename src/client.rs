@@ -10,6 +10,7 @@ use tokio::task::JoinHandle;
 use std::vec;
 use tokio::time::{timeout, Duration};
 use std::sync::Arc;
+use tokio::sync::Semaphore;
 
 #[derive(Debug)]
 pub enum ClientError {
@@ -24,6 +25,7 @@ pub enum ClientError {
     VerificationFailed(VerifyError),
     NoPeers,
     TimeOut,
+    ConcurrencyError,
     ChunkFetchError(u32),
     ServerError(u8),
 }
@@ -98,6 +100,7 @@ pub fn is_retryable(err: &ClientError) -> bool {
         | ClientError::Protocol(_)
         | ClientError::FileCreateFailed(_)
         | ClientError::ChunkFetchError(_)
+        | ClientError::ConcurrencyError
         | ClientError::FileWriteFailed(_) => false,
 
         ClientError::ServerError(_) => false,
@@ -110,7 +113,7 @@ pub async fn fetch_chunk_with_failover(peers: &[String], index: u32, manifest: &
     }
     for cur_peer in 0..peers.len(){
         for _retry in 0..max_retry+1 {
-            let address=&peers[cur_peer];
+            let address=&peers[(index as usize+cur_peer) %peers.len()];
             match timeout(Duration::from_secs(dur), fetch_chunk(&address, index, manifest)).await {
                 Ok(chunk)=> match chunk{
                     Ok(chunk)=> return Ok(chunk),
@@ -138,6 +141,8 @@ pub async fn fetch_file(
     if peers.is_empty() {
         return Err(ClientError::NoPeers);
     }
+    let max_concurrency=5;
+    let semaphore = Arc::new(Semaphore::new(max_concurrency as usize));
     let peers = Arc::new(peers.to_vec());
     let manifest = Arc::new(manifest.clone()); 
     let dur:u64 =5;
@@ -146,9 +151,14 @@ pub async fn fetch_file(
     let mut handles: Vec<JoinHandle<Result<Vec<u8>, ClientError>>> = Vec::new();
     let max_retry=5;
     for chunk_index in 0..chunk_count {
+        let semaphore2=Arc::clone(&semaphore);
         let peers = Arc::clone(&peers);
         let manifest = Arc::clone(&manifest);
         let handle = tokio::spawn(async move {
+            let _permit=match semaphore2.acquire_owned().await {
+            Ok(permit)=> permit,
+            Err(_)=>return Err(ClientError::ConcurrencyError)
+        };
         fetch_chunk_with_failover(
         &peers,
         chunk_index,
