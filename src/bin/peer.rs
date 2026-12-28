@@ -1,6 +1,6 @@
 use std::env;
 use std::fs;
-use std::net::TcpListener;
+use tokio::net::TcpListener;
 use std::process;
 
 use parsec::manifest::Manifest;
@@ -12,7 +12,8 @@ fn print_usage(program: &str) {
     eprintln!("  or   {program} 127.0.0.1:8001 original.txt manifest.txt");
 }
 
-fn main() {
+#[tokio::main]
+async fn main() {
     let mut args = env::args();
     let program = args.next().unwrap_or_else(|| "peer".to_string());
     let rest: Vec<String> = args.collect();
@@ -59,7 +60,7 @@ fn main() {
         }
     };
 
-    let listener = match TcpListener::bind(&address) {
+    let listener = match TcpListener::bind(&address).await {
         Ok(l) => l,
         Err(error) => {
             eprintln!("Failed to bind to '{address}': {error}");
@@ -71,7 +72,7 @@ fn main() {
         println!("Peer listening on {local_addr}");
     }
 
-    if let Err(error) = run_server(listener, file, manifest) {
+    if let Err(error) = run_server(listener, file, manifest).await {
         eprintln!("Server error: {error:?}");
         process::exit(1);
     }

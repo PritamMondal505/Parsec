@@ -3,11 +3,11 @@ use crate::protocol;
 use crate::protocol::encode_request;
 use crate::verify;
 use crate::verify::VerifyError;
-use std::fs::File;
-use std::io::Read;
-use std::io::Write;
-use std::net::TcpStream;
+use tokio::fs::File;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use std::vec;
+use tokio::time::{timeout, Duration};
 
 #[derive(Debug)]
 pub enum ClientError {
@@ -21,13 +21,17 @@ pub enum ClientError {
     FileWriteFailed(std::io::Error),
     VerificationFailed(VerifyError),
     NoPeers,
+    TimeOut,
     ServerError(u8),
 }
 
-pub fn fetch_chunk(address: &str, index: u32, manifest: &Manifest) -> Result<Vec<u8>, ClientError> {
-    let mut stream = match TcpStream::connect(address) {
-        Ok(stream) => stream,
-        Err(error) => return Err(ClientError::ConnectionFailed(error)),
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub async fn fetch_chunk(address: &str, index: u32, manifest: &Manifest) -> Result<Vec<u8>, ClientError> {
+    let mut stream = match timeout(IO_TIMEOUT, TcpStream::connect(address)).await {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(error)) => return Err(ClientError::ConnectionFailed(error)),
+        Err(_) => return Err(ClientError::TimeOut),
     };
     let chunk_index: u32 = index;
     let request = encode_request(chunk_index);
@@ -37,14 +41,15 @@ pub fn fetch_chunk(address: &str, index: u32, manifest: &Manifest) -> Result<Vec
     } else {
         manifest.chunk_size
     };
-    match stream.write_all(&request) {
-        Ok(()) => {}
+    match stream.write_all(&request).await {
+        Ok(_) => {}
         Err(error) => return Err(ClientError::RequestFailed(error)),
     };
     let mut response = [0u8; 5];
-    match stream.read_exact(&mut response) {
-        Ok(()) => {}
-        Err(error) => return Err(ClientError::HeaderReadFailed(error)),
+    match timeout(IO_TIMEOUT, stream.read_exact(&mut response)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => return Err(ClientError::HeaderReadFailed(error)),
+        Err(_) => return Err(ClientError::TimeOut),
     };
     match response[0] {
         0 => {}
@@ -61,18 +66,19 @@ pub fn fetch_chunk(address: &str, index: u32, manifest: &Manifest) -> Result<Vec
         return Err(ClientError::InvalidChunkLength);
     }
     let mut chunk = vec![0; chunk_length as usize];
-    match stream.read_exact(&mut chunk) {
-        Ok(()) => {}
-        Err(error) => return Err(ClientError::PayloadReadFailed(error)),
+    match timeout(IO_TIMEOUT, stream.read_exact(&mut chunk)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => return Err(ClientError::PayloadReadFailed(error)),
+        Err(_) => return Err(ClientError::TimeOut),
     };
-    match verify::verify_chunk(index, &chunk, manifest) {
+    match verify::verify_chunk(index, &chunk, manifest).await {
         Ok(()) => {}
         Err(error) => return Err(ClientError::VerificationFailed(error)),
     }
     Ok(chunk)
 }
 
-pub fn fetch_file(
+pub async fn fetch_file(
     peers: &[String],
     manifest: &Manifest,
     output_path: &str,
@@ -80,29 +86,34 @@ pub fn fetch_file(
     if peers.is_empty() {
         return Err(ClientError::NoPeers);
     }
+    let dur:u64 =5;
     let chunk_count = manifest.chunk_count;
     let mut arr: Vec<u8> = Vec::new();
     for chunk_index in 0..chunk_count {
-        let chunk = fetch_chunk(
+        let chunk = match timeout(Duration::from_secs_f64(dur as f64), fetch_chunk(
             &peers[chunk_index as usize % peers.len()],
             chunk_index,
             manifest,
-        )?;
+        )).await {
+            Ok(chunk)=>chunk?,
+            Err(_)=> {return Err(ClientError::TimeOut);}
+            
+        };
         arr.extend(chunk);
     }
 
-    let mut output = match File::create(output_path) {
+    let mut output = match File::create(output_path).await {
         Ok(file) => file,
         Err(error) => return Err(ClientError::FileCreateFailed(error)),
     };
 
-    match verify::verify_hash(&arr, &manifest.file_hash) {
+    match verify::verify_hash(&arr, &manifest.file_hash).await {
         Ok(_) => {}
         Err(error) => return Err(ClientError::VerificationFailed(error)),
     }
 
-    match output.write_all(&arr) {
-        Ok(()) => {}
+    match output.write_all(&arr).await {
+        Ok(_) => {}
         Err(error) => return Err(ClientError::FileWriteFailed(error)),
     };
     Ok(())

@@ -6,7 +6,7 @@ pub enum ChunkError {
     CorruptedFile,
 }
 
-pub fn get_chunk(file: &[u8], manifest: &Manifest, index: u32) -> Result<Vec<u8>, ChunkError> {
+pub  fn get_chunk(file: &[u8], manifest: &Manifest, index: u32) -> Result<Vec<u8>, ChunkError> {
     if (file.len() as u64) != manifest.file_size {
         return Err(ChunkError::CorruptedFile);
     }

@@ -1,16 +1,19 @@
 use std::env;
 use std::fs;
 use std::process;
+use std::time::Duration;
 
 use parsec::client::fetch_file;
 use parsec::manifest::Manifest;
+use tokio::time::timeout;
 
 fn print_usage(program: &str) {
     eprintln!("Usage: {program} <manifest_path> <output_path> <peer1> [peer2 ...]");
     eprintln!("  Peers may also be comma-separated (e.g. 127.0.0.1:8001,127.0.0.1:8002).");
 }
 
-fn main() {
+#[tokio::main]
+async fn main() {
     let mut args = env::args();
     let program = args.next().unwrap_or_else(|| "joiner".to_string());
     let rest: Vec<String> = args.collect();
@@ -56,11 +59,22 @@ fn main() {
         }
     };
 
-    match fetch_file(&peers, &manifest, output_path) {
-        Ok(()) => println!("File downloaded successfully to '{output_path}'!"),
-        Err(error) => {
-            eprintln!("Download failed: {error:?}");
+    let dur:u64=5;
+
+    match timeout(Duration::from_secs(dur), fetch_file(&peers, &manifest, output_path)).await{
+        Ok(val)=>{
+            match val {
+                Ok(())=>println!("File downloaded successfully to '{output_path}'!"),
+                Err(error) => {
+                    eprintln!("Download failed: {error:?}");
+                    process::exit(1);
+                }
+            }
+        }
+        Err(_)=>{
+            eprintln!("Download failed, TimeOut");
             process::exit(1);
         }
     }
+
 }

@@ -1,26 +1,32 @@
 use crate::chunk::get_chunk;
 use crate::manifest::Manifest;
 use crate::protocol::{ProtocolError, Response, decode_request, encode_response};
-use std::io::{Read, Write};
-use std::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use std::sync::Arc;
 
-pub fn run_server(listener: TcpListener, file: Vec<u8>, manifest: Manifest) -> std::io::Result<()> {
-    for stream in listener.incoming() {
-        let mut stream = match stream {
-            Ok(data) => data,
-            Err(_) => {
-                eprintln!("Failed to connect to client");
+pub async fn run_server(listener: TcpListener, file: Vec<u8>, manifest: Manifest) -> std::io::Result<()> {
+    let file = Arc::new(file);
+    let manifest = Arc::new(manifest);
+    loop {
+        let mut stream=match listener.accept().await {
+            Ok((stream,_))=>stream,
+            Err(error)=>{
+                eprintln!("Failed to connect to client: {}",error);
                 continue;
             }
         };
         println!("Client connected");
+        let file = Arc::clone(&file);
+        let manifest = Arc::clone(&manifest);
         // handle request
-        let mut buffer = [0u8; 4];
-        match stream.read_exact(&mut buffer) {
-            Ok(()) => {}
+        tokio::spawn(async move {
+            let mut buffer = [0u8; 4];
+        match stream.read_exact(&mut buffer).await {
+            Ok(_) => {}
             Err(error) => {
                 eprintln!("Failed to read from stream: {}", error);
-                continue;
+                return ();
             }
         }
         let chunk_index = decode_request(&buffer, manifest.chunk_count);
@@ -33,45 +39,45 @@ pub fn run_server(listener: TcpListener, file: Vec<u8>, manifest: Manifest) -> s
                 };
                 let payload = encode_response(&response);
                 match payload {
-                    Ok(data) => match stream.write_all(&data) {
-                        Ok(()) => {}
+                    Ok(data) => match stream.write_all(&data).await {
+                        Ok(_) => {}
                         Err(error) => {
                             eprintln!("Failed to write into stream: {}", error);
-                            continue;
+                            return ();
                         }
                     },
                     _ => {
                         eprintln!("failed to encode error response");
-                        continue;
+                        return ();
                     }
                 };
-                continue;
+                return ();
             }
         };
         println!("Chunk index request : {index}");
-        let chunk = get_chunk(&file, &manifest, index);
+        let chunk = get_chunk(&file, &manifest, index); 
         match chunk {
             Ok(chunk) => {
                 let payload = encode_response(&Response::Success(chunk));
                 match payload {
-                    Ok(data) => match stream.write_all(&data) {
-                        Ok(()) => {}
+                    Ok(data) => match stream.write_all(&data).await {
+                        Ok(_) => {}
                         Err(error) => {
                             eprintln!("Failed to write into stream: {}", error);
-                            continue;
+                            return ();
                         }
                     },
                     _ => {
                         let payload = encode_response(&Response::Err(2));
                         match payload {
                             Ok(data) => {
-                                if let Err(error) = stream.write_all(&data) {
+                                if let Err(error) = stream.write_all(&data).await {
                                     eprintln!("Failed to send error response: {}", error);
                                 }
                             }
                             _ => {
                                 eprintln!("failed to encode error response");
-                                continue;
+                                return ();
                             }
                         };
                     }
@@ -80,21 +86,23 @@ pub fn run_server(listener: TcpListener, file: Vec<u8>, manifest: Manifest) -> s
             _ => {
                 let payload = encode_response(&Response::Err(2));
                 match payload {
-                    Ok(data) => match stream.write_all(&data) {
-                        Ok(()) => {}
+                    Ok(data) => match stream.write_all(&data).await {
+                        Ok(_) => {}
                         Err(error) => {
                             eprintln!("Failed to write into stream: {}", error);
-                            continue;
+                            return ();
                         }
                     },
                     _ => {
                         eprintln!("failed to encode error response");
-                        continue;
+                        return ();
                     }
                 };
             }
         }
+        });
+        
     }
-    println!("Chunk sent successfully. Disconnecting from client");
-    Ok(())
 }
+
+
